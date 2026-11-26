@@ -1,7 +1,10 @@
 {
   "name": "@huakirax/dsh-skill-preload",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.19.0"
   },
@@ -13,42 +16,34 @@
   },
   "files": [
     "index.js",
+    "logic.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg"
   ],
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "immediately": true,
-      "inject": [
-        "@deepseek-ai/dsh-client-ui-plugin-manager"
-      ]
-    }
-  },
+  "description": "Run a skill's session-start injector and insert its stdout; skips claude-code sessions whose own hook handles startup.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Huakira/dsh-skill-preload.git"
   },
-  "author": {
-    "name": "Huakira",
-    "email": "huakexie@proton.me"
-  },
   "license": "MIT",
-  "publishConfig": {
-    "access": "public"
-  },
-  "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0",
-    "node": ">=20"
-  },
   "keywords": [
     "dsh",
-    "dsh-plugin",
-    "deepseek-harness"
-  ]
+    "plugin",
+    "skills",
+    "session-start",
+    "preload"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.3.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "cordis.patch.yml"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }

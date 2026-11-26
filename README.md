@@ -12,6 +12,7 @@ A DSH plugin that runs the selected skill's `scripts/inject.py` on session lifec
 - MCPHub 地址、专用只读令牌、缓存位置、联网失败后的回退，全部由 preload 技能自己的脚本管理。
 - 插件配置里没有地址、令牌、缓存目录或触发时机。
 - 子代理会话不注入，避免每个子任务都重复携带完整开场包。
+- 默认跳过 `claude-code` / `claude-code-*`（由 Claude Code 自己的 `SessionStart` hook 接管开场加载），可通过 `skipProviders` 配置。
 
 ## 安装 / Install
 

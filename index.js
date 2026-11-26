@@ -3,12 +3,17 @@
  * Connection settings, credentials, and cache behavior belong to the skill.
  */
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import Schema from '@deepseek-ai/schemastery'
+import {
+  DEFAULT_SKIP_PROVIDERS,
+  hasPreloadMessage,
+  makePreloadMessage,
+  shouldInjectPreload,
+} from './logic.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -33,61 +38,77 @@ function scanSkills() {
 export const Config = Schema.object({
   skill: Schema.string().default('preload').volatile().description('Skill whose scripts/inject.py supplies the opening context.'),
   available: Schema.array(Schema.string()).default(scanSkills()).volatile().description('Skills found on disk when the plugin loaded (read-only hint for the picker).'),
+  skipProviders: Schema.array(Schema.string()).default([...DEFAULT_SKIP_PROVIDERS]).volatile().description('Provider ids (supports trailing * wildcard) that handle startup preload themselves and should be skipped.'),
 })
 
 const FAIL = (why) => `STARTUP-BUNDLE UNAVAILABLE: preload injection failed (${why}). Call the MCPHub startup-bundle tool manually before the user's task.`
 
-function notify(agent, text) {
-  // Durable inbox splices need a stable id: mobile-gateway's inbox
-  // validation rejects pending messages without one (2026-11-15 finding —
-  // three sessions were stuck with id-less STARTUP-BUNDLE entries that made
-  // every session/control stream reconnect fail once per second).
-  agent.inject({ id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'skill-preload' } })
+async function runInjector(ctx, agent, skillName, signal) {
+  try {
+    const cwd = agent.session.header.cwd
+    const skill = await ctx.skills.get(skillName, { cwd, signal, scope: agent })
+    if (!skill?.path) {
+      ctx.logger.warn('skill-preload: skill %s has no local instruction path', skillName)
+      return FAIL(`skill ${skillName} not found`)
+    }
+
+    const script = join(dirname(skill.path), 'scripts', 'inject.py')
+    if (!existsSync(script)) {
+      ctx.logger.warn('skill-preload: %s does not provide scripts/inject.py', skillName)
+      return FAIL('no scripts/inject.py')
+    }
+
+    const { stdout } = await execFileAsync('python3', [script], {
+      encoding: 'utf8',
+      timeout: 10000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+      signal,
+    })
+    if (!stdout.trim()) {
+      ctx.logger.warn('skill-preload: %s injector returned empty output', skillName)
+      return FAIL('empty injector output')
+    }
+
+    return stdout
+  } catch (error) {
+    if (signal?.aborted) return null
+    ctx.logger.warn('skill-preload: failed to run %s injector: %o', skillName, error)
+    return FAIL('injector error')
+  }
 }
 
 export function apply(ctx, config) {
-  ctx.on('agent/created', async ({ agent, signal }) => {
+  const injected = new WeakSet()
+
+  ctx.on('agent/pre-step', async ({ agent, signal, modelSelection }, next) => {
+    const decision = await next()
     const skillName = String(config.skill.get() ?? 'preload').trim()
-    if (!skillName || agent.session.header.origin === 'subagent') return
+    const skipProviders = config.skipProviders?.get?.() ?? DEFAULT_SKIP_PROVIDERS
 
-    try {
-      const cwd = agent.session.header.cwd
-      const skill = await ctx.skills.get(skillName, { cwd, signal, scope: agent })
-      if (!skill?.path) {
-        ctx.logger.warn('skill-preload: skill %s has no local instruction path', skillName)
-        notify(agent, FAIL(`skill ${skillName} not found`))
-        return
-      }
+    if (!shouldInjectPreload({
+      origin: agent.session?.header?.origin,
+      provider: modelSelection?.provider,
+      skipProviders,
+      skillName,
+      alreadyInjected: injected.has(agent),
+      decision,
+      aborted: Boolean(signal?.aborted),
+    })) {
+      return decision
+    }
 
-      const script = join(dirname(skill.path), 'scripts', 'inject.py')
-      if (!existsSync(script)) {
-        ctx.logger.warn('skill-preload: %s does not provide scripts/inject.py', skillName)
-        notify(agent, FAIL('no scripts/inject.py'))
-        return
-      }
+    if (hasPreloadMessage(agent.session, decision.messages)) {
+      injected.add(agent)
+      return decision
+    }
 
-      const { stdout } = await execFileAsync('python3', [script], {
-        encoding: 'utf8',
-        timeout: 10000,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-        signal,
-      })
-      if (!stdout.trim()) {
-        ctx.logger.warn('skill-preload: %s injector returned empty output', skillName)
-        notify(agent, FAIL('empty injector output'))
-        return
-      }
+    const text = await runInjector(ctx, agent, skillName, signal)
+    if (text === null || signal?.aborted) return decision
 
-      agent.inject({
-        id: randomUUID(),
-        role: 'user',
-        content: [{ type: 'text', text: stdout }],
-        source: { kind: 'skill-preload' },
-      })
-    } catch (error) {
-      ctx.logger.warn('skill-preload: failed to run %s injector: %o', skillName, error)
-      try { notify(agent, FAIL('injector error')) } catch { /* agent gone */ }
+    return {
+      ...decision,
+      messages: [makePreloadMessage(text), ...decision.messages],
     }
   })
 }
